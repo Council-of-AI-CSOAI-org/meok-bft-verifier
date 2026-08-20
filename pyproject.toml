@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meok-bft-verifier"
+version = "1.0.0"
+description = "BFT council verifier MCP - turns SOV3 council votes into Ed25519-signed attestations the A2A economy can verify offline."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "meok.ai" }
+]
+keywords = ["mcp", "model-context-protocol", "bft", "byzantine-fault-tolerance", "ed25519", "agent-identity", "a2a", "trust-chain", "sov3", "meok", "council"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security :: Cryptography",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "httpx>=0.25",
+    "pydantic>=2.0",
+    "mcp>=0.9.0",
+    "cryptography>=42.0",
+]
+
+[project.scripts]
+meok-bft-verifier = "meok_bft_verifier.server:main"
+
+[project.urls]
+Homepage = "https://meok.ai"
+Documentation = "https://meok.ai/docs/bft-verifier"
+Repository = "https://github.com/csoai-org/meok-bft-verifier"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["meok_bft_verifier*"]
