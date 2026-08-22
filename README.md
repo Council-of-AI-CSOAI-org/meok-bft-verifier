@@ -3,17 +3,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-compatible-green.svg)](https://modelcontextprotocol.io)
-[![BFT](https://img.shields.io/badge/consensus-3%2F4-critical)](https://en.wikipedia.org/wiki/Byzantine_fault)
+[![Tally](https://img.shields.io/badge/tally-3%2F4%20designed-informational)](https://councilof.ai)
 [![Ed25519](https://img.shields.io/badge/signed-Ed25519-orange.svg)](https://ed25519.cr.yp.to)
 
-> **BFT council verifier MCP** — turns SOV3 council votes into Ed25519-signed
-> attestations the A2A economy can verify offline.
+> **Council tally verifier MCP** — turns designed 3/4 council votes into
+> Ed25519-signed attestations any agent can verify offline.
 
-The BFT verifier is the **trust-chain primitive** of the MEOK sovereign
-hive. When 3 of 4 hive agents vote "yes" on a council proposal, the
-verifier seals the decision into a tamper-evident attestation any agent in
-the agent-to-agent (A2A) economy can verify in microseconds — no network
-call required.
+Honest scope: this is a **designed 3-of-4 tally** with signed receipts — not a
+proven fault-tolerant protocol. (Council of AI retracted live
+fault-tolerance claims; see the public refutation ledger.) When 3 of 4
+configured agents vote "yes" on a proposal, the verifier seals the decision
+into a tamper-evident attestation the agent-to-agent (A2A) economy can verify
+in microseconds — no network call required.
 
 ---
 
@@ -60,7 +61,7 @@ From an MCP client, ask:
 > *"Tally votes on proposal `proposal_2f20a86f8351` and verify the
 > attestation."*
 
-The client calls `collect_votes`, then if BFT passes, `verify_attestation`
+The client calls `collect_votes`, then if the 3/4 tally passes, `verify_attestation`
 on the returned attestation — all in one round-trip.
 
 ---
@@ -70,17 +71,18 @@ on the returned attestation — all in one round-trip.
 ### `collect_votes(proposal_id, sov3_url="http://localhost:3101")`
 
 Calls SOV3 `/mcp tools/call get_proposal_votes(proposal_id)`, normalises
-the response, and BFT-tallies the votes against the known 4 hive agents:
+the response, and tallies the votes (designed 3/4 threshold) against the known 4 hive agents:
 
 | voter               | role                                  |
 |---------------------|---------------------------------------|
 | `m2_cowork_claude`     | Apple silicon M2 MacBook, cowork lane     |
 | `m3_jeeves_strategic`  | Apple silicon M3 MacBook, strategic lane  |
 | `m4_keystone_engineer` | Apple silicon M4 MacBook, engineer lane   |
-| `orion_substrate`      | Remote GPU runpod, sovereign-substrate lane |
+| `orion_substrate`      | Remote GPU runpod, substrate lane |
 
-A proposal is BFT-passed when **3 of 4** hive agents vote `"yes"` (f=1
-Byzantine fault tolerance — the classical `n ≥ 3f+1` bound for n=4).
+A proposal is tally-passed when **3 of 4** configured agents vote `"yes"`
+(designed threshold for n=4). This is a **quorum rule**, not a proof of
+live fault tolerance.
 
 If the threshold is met, the verifier signs an **Ed25519 attestation**
 and returns it. Otherwise it returns `bft_passed=False` and
@@ -129,21 +131,22 @@ Just Ed25519 + a 24h freshness check.
 
 ---
 
-## Why BFT matters
+## Why a signed 3/4 tally matters
 
 A single agent can lie. A signed vote from one voter is just one opinion.
-A BFT council of 4 agents, of which 3 must agree, is a **fault-tolerant
-trust primitive**: even if one agent is compromised, hallucinating, or
-malicious, the majority verdict still reflects reality.
+Requiring 3 of 4 configured agents to agree, then sealing that result in
+an Ed25519 attestation, raises the bar for a consequential decision —
+but it is still a **designed quorum rule**, not a claim that the system
+survives arbitrary Byzantine faults in production.
 
-This is the same machinery that powers Tendermint, HotStuff, and every
-production blockchain — wrapped into a single Ed25519 attestation that
-fits in a JSON envelope.
+Do not equate this package with Tendermint, HotStuff, or a live BFT
+network. Those protocols prove stronger properties under stated
+assumptions; this verifier records a threshold tally and a signature.
 
-In the MEOK hive, every consequential decision (policy changes, OWEM
-adoptions, charter amendments, MCP fleet promotions) goes through this
-verifier. The signed attestation is the receipt the rest of the A2A
-economy uses to decide whether to honour the decision.
+In the MEOK hive, consequential decisions (policy changes, OWEM
+adoptions, charter amendments, MCP fleet promotions) are intended to
+pass through this verifier. The signed attestation is the receipt the
+rest of the A2A economy can check offline.
 
 ---
 
@@ -155,7 +158,7 @@ The verifier directly supports **Article 9 (risk management)** and
 - **Article 9.2(b)** — risk management "implemented as a planned
   sequence of measures" → the attestation is a tamper-evident audit
   record of who voted what.
-- **Article 12.1** — "automatic recording of events" → every BFT
+- **Article 12.1** — "automatic recording of events" → every signed tally
   decision is captured as a signed JSON envelope.
 - **Article 14 (human oversight)** — a 3/4 council majority is
   human-reviewable: any operator can read the `votes` array and audit the
@@ -172,7 +175,7 @@ audit will ask for.
 
 ```
 ┌─────────────┐   jsonrpc      ┌──────────────┐
-│ BFT verifier│ ─────────────▶ │ SOV3 /mcp    │
+│ Tally verify│ ─────────────▶ │ SOV3 /mcp    │
 │ collect_    │  get_proposal_ │ council +    │
 │ votes       │  votes         │ vote ledger  │
 └──────┬──────┘                └──────────────┘
@@ -216,13 +219,13 @@ pytest tests/ -v
 The verifier derives its Ed25519 keypair from the `MEOK_BFT_KEY_FILE`
 env var (32 raw bytes). If unset, it uses a deterministic version-seeded
 ephemeral key — fine for tests, **not for production**. In production
-point it at your KMS or the sovereign secrets keystone.
+point it at your KMS or your secrets keystone.
 
 ---
 
 ## Related MCPs
 
-- [`meok-compliance-passport-mcp`](https://github.com/csoai-ORG/meok-compliance-passport-mcp)
+- [`meok-compliance-passport-mcp`](https://github.com/CSOAI-ORG/meok-compliance-passport-mcp)
   — signed compliance credentials (EU AI Act, GDPR, HIPAA, …).
 - `sov3-bridge` MCP — federated tool access across the MEOK empire.
 
@@ -234,4 +237,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-*Built by meok.ai for the sovereign AI substrate.*
+*Built by meok.ai for the Council of AI measurement estate.*
