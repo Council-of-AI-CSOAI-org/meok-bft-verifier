@@ -20,9 +20,11 @@ HARNESS="$HOME/deepseek-harness"
 SIM_WORLD="$HARNESS/packages/client/ui-sim-world"
 PIN="${DSH_PIN_VERSION:-0.1.1-rc.2}"
 PIN_TOOLS="${DSH_TOOLS_VERSION:-0.1.1-rc.2}"
+DSH_NODE_HEAP_MB="${DSH_NODE_HEAP_MB:-8192}"
 
 export PATH="$KIMI_NPM/bin:$PATH"
 export DSH_HOME
+export NODE_OPTIONS="--max-old-space-size=${DSH_NODE_HEAP_MB}"
 
 exec > >(tee -a "$LOG") 2>&1
 echo "== DSH FIX $STAMP =="
@@ -68,7 +70,9 @@ if crontab -l 2>/dev/null | rg -qi 'dsh-(recover|fix)|hygiene|sim-world'; then
 fi
 
 http_code() {
-  curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:$PORT/" 2>/dev/null || echo 000
+  local c
+  c=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:$PORT/" 2>/dev/null) || true
+  [[ -n "${c:-}" ]] && echo "$c" || echo 000
 }
 
 kill_port() {
@@ -296,14 +300,15 @@ sleep 1
 kill_port "$PORT"
 
 start_dsh() {
+  echo "NODE_OPTIONS=$NODE_OPTIONS"
   if [[ -x "$KIMI_BIN" ]]; then
-    nohup "$KIMI_BIN" web >"/tmp/dsh-web-$STAMP.out" 2>&1 &
+    nohup "$KIMI_BIN" web --no-open >"/tmp/dsh-web-$STAMP.out" 2>&1 &
     echo "started $KIMI_BIN pid $!"
   elif [[ -x "$DSH_HOME/node_modules/.bin/dsh" ]]; then
-    nohup "$DSH_HOME/node_modules/.bin/dsh" web >"/tmp/dsh-web-$STAMP.out" 2>&1 &
+    nohup "$DSH_HOME/node_modules/.bin/dsh" web --no-open >"/tmp/dsh-web-$STAMP.out" 2>&1 &
     echo "started ~/.dsh dsh pid $!"
   elif command -v dsh >/dev/null; then
-    nohup dsh web >"/tmp/dsh-web-$STAMP.out" 2>&1 &
+    nohup dsh web --no-open >"/tmp/dsh-web-$STAMP.out" 2>&1 &
     echo "started PATH dsh pid $!"
   else
     echo "FAIL: no dsh binary"
@@ -315,7 +320,7 @@ wait_200() {
   local max="${1:-90}"
   local i c
   local boot_log="/tmp/dsh-web-$STAMP.out"
-  local crash_re='plugin tree failed|ERR_MODULE_NOT_FOUND|sim-world|Failed to load plugins|SyntaxError|Unexpected token|EADDRINUSE|Cannot find module'
+  local crash_re='plugin tree failed|ERR_MODULE_NOT_FOUND|sim-world|Failed to load plugins|SyntaxError|Unexpected token|EADDRINUSE|Cannot find module|heap out of memory|Allocation failed - JavaScript heap'
   for i in $(seq 1 "$max"); do
     c=$(http_code)
     echo "t=${i}s http=$c" >&2
@@ -336,6 +341,7 @@ w=$?
 if [[ "$w" -eq 0 ]]; then
   echo "OK http://127.0.0.1:$PORT/ → 200"
   echo "Cmd+Shift+R in browser. Backup: $BACKUP_ROOT"
+  echo "Tip: if DSH dies after ~3min, heap OOM — keep NODE_OPTIONS=$NODE_OPTIONS for manual dsh web"
   exit 0
 fi
 
@@ -355,5 +361,10 @@ fi
 echo "FAIL — backup safe at $BACKUP_ROOT"
 echo "---- boot log (/tmp/dsh-web-$STAMP.out) ----"
 tail -80 "/tmp/dsh-web-$STAMP.out" 2>/dev/null || true
+if rg -q 'heap out of memory|Allocation failed - JavaScript heap' "/tmp/dsh-web-$STAMP.out" 2>/dev/null; then
+  echo ""
+  echo "HINT: Node OOM — re-run with larger heap: DSH_NODE_HEAP_MB=12288 curl -fsSL …/dsh-fix.sh | bash"
+  echo "      For manual start: export NODE_OPTIONS='--max-old-space-size=8192' before dsh web --no-open"
+fi
 node -p "try{require('$DSH_HOME/node_modules/@deepseek-ai/dsh/package.json').version}catch(e){'missing'}" 2>/dev/null || true
 exit 1
