@@ -16,7 +16,8 @@ LOG="/tmp/dsh-fix-$STAMP.log"
 BACKUP_ROOT="$HOME/dsh-history-backup-$STAMP"
 KIMI_NPM="$HOME/Library/Application Support/kimi-desktop/daimon-share/daimon/npm-global"
 KIMI_BIN="$KIMI_NPM/bin/dsh"
-SIM_WORLD="$HOME/deepseek-harness/packages/client/ui-sim-world"
+HARNESS="$HOME/deepseek-harness"
+SIM_WORLD="$HARNESS/packages/client/ui-sim-world"
 PIN="${DSH_PIN_VERSION:-0.1.1-rc.2}"
 PIN_TOOLS="${DSH_TOOLS_VERSION:-0.1.1-rc.2}"
 
@@ -77,6 +78,7 @@ kill_port() {
   pids=$(lsof -tiTCP:"$p" -sTCP:LISTEN 2>/dev/null || true)
   [[ -z "${pids:-}" ]] && return 0
   echo "free :$p → $pids"
+  # shellcheck disable=SC2086
   kill $pids 2>/dev/null || true
   sleep 1
   pids=$(lsof -tiTCP:"$p" -sTCP:LISTEN 2>/dev/null || true)
@@ -101,7 +103,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 raw = path.read_text(encoding="utf-8")
 lines = raw.splitlines(keepends=True)
-out, seen_at_indent = [], {}
+out, seen_at_indent, removed = [], {}, []
 dead = re.compile(r"(8765|11436|11437|11439|meok-bridge|oracle-micro)", re.I)
 i = 0
 while i < len(lines):
@@ -134,6 +136,7 @@ else:
 PY
 fi
 
+# --- pin dsh in DSH_HOME ---
 echo "-- pin @deepseek-ai/dsh@$PIN in $DSH_HOME --"
 (
   cd "$DSH_HOME"
@@ -141,11 +144,28 @@ echo "-- pin @deepseek-ai/dsh@$PIN in $DSH_HOME --"
   npm install "@deepseek-ai/dsh@$PIN" --no-fund --no-audit 2>&1 | tail -15
 ) || true
 
-if [[ -d "$SIM_WORLD" ]]; then
-  echo "-- install dsh-tools in sim-world --"
-  ( cd "$SIM_WORLD" && (pnpm add "@deepseek-ai/dsh-tools@$PIN_TOOLS" 2>&1 | tail -10 || npm install "@deepseek-ai/dsh-tools@$PIN_TOOLS" --no-fund --no-audit 2>&1 | tail -10) ) || true
-fi
+# --- plant dsh-tools (common plugin crash) ---
+install_dsh_tools_sim_world() {
+  [[ -d "$SIM_WORLD" ]] || return 0
+  echo "-- install dsh-tools for sim-world --"
+  if ! command -v pnpm >/dev/null; then
+    echo "WARN: pnpm not found — skip sim-world package install (npm cannot resolve workspace:^)"
+    echo "      planting dsh-tools in Kimi npm-global; quarantine sim-world if boot still fails"
+    return 0
+  fi
+  if [[ -d "$HARNESS" ]]; then
+    (
+      cd "$HARNESS"
+      pnpm add "@deepseek-ai/dsh-tools@$PIN_TOOLS" --filter "./packages/client/ui-sim-world" 2>&1 | tail -12 ||
+      pnpm add -w "@deepseek-ai/dsh-tools@$PIN_TOOLS" 2>&1 | tail -12
+    ) || true
+  elif [[ -f "$SIM_WORLD/pnpm-lock.yaml" ]]; then
+    ( cd "$SIM_WORLD" && pnpm add "@deepseek-ai/dsh-tools@$PIN_TOOLS" 2>&1 | tail -12 ) || true
+  fi
+}
+install_dsh_tools_sim_world
 if [[ -d "$KIMI_NPM" ]]; then
+  echo "-- plant dsh-tools in Kimi npm-global --"
   ( cd "$KIMI_NPM" && npm install "@deepseek-ai/dsh-tools@$PIN_TOOLS" --no-fund --no-audit 2>&1 | tail -8 ) || true
 fi
 
@@ -175,7 +195,7 @@ wait_200() {
   local i c
   for i in $(seq 1 "$max"); do
     c=$(http_code)
-    echo "t=${i}s http=$c"
+    echo "t=${i}s http=$c" >&2
     [[ "$c" == "200" ]] && return 0
     if [[ -f "/tmp/dsh-web-$STAMP.out" ]] && rg -q 'plugin tree failed|ERR_MODULE_NOT_FOUND|sim-world' "/tmp/dsh-web-$STAMP.out" 2>/dev/null; then
       return 2
@@ -187,7 +207,8 @@ wait_200() {
 
 echo "-- boot 1 --"
 start_dsh || true
-w=$(wait_200 75) || w=$?
+wait_200 75
+w=$?
 
 if [[ "$w" -eq 0 ]]; then
   echo "OK http://127.0.0.1:$PORT/ → 200"
