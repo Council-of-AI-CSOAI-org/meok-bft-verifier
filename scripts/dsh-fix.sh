@@ -169,6 +169,127 @@ if [[ -d "$KIMI_NPM" ]]; then
   ( cd "$KIMI_NPM" && npm install "@deepseek-ai/dsh-tools@$PIN_TOOLS" --no-fund --no-audit 2>&1 | tail -8 ) || true
 fi
 
+scrub_sim_world_refs() {
+  echo "-- scrub sim-world plugin registry refs --"
+  python3 - <<'PY'
+import json, re, shutil
+from pathlib import Path
+
+home = Path.home()
+patterns = re.compile(r"sim-world|dsh-client-ui-sim-world", re.I)
+scan_roots = [
+    home / ".dsh",
+    home / "Library/Application Support/kimi-desktop/daimon-share/daimon",
+]
+deny_parts = {
+    "sessions", "session", "messages", "chats", "chat", "trajectory",
+    "history", "memory", "transcripts", "attachments", "blobs",
+}
+allow_names = {"installed.json", "plugins.json", "package.json"}
+allow_suffix = {".yml", ".yaml", ".json"}
+changed = []
+
+def denied(p: Path) -> bool:
+    return any(part.lower() in deny_parts for part in p.parts)
+
+def scrub(obj, path):
+    if isinstance(obj, dict):
+        for k in list(obj):
+            v = obj[k]
+            if patterns.search(str(k)) or (
+                isinstance(v, dict) and patterns.search(
+                    str(v.get("name", "")) + str(v.get("package", "")) + str(v.get("id", ""))
+                )
+            ):
+                print(f"  drop {k!r} from {path}")
+                del obj[k]
+                changed.append(str(path))
+                continue
+            scrub(v, path)
+    elif isinstance(obj, list):
+        keep = []
+        for item in obj:
+            blob = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+            if patterns.search(blob):
+                print(f"  drop list entry from {path}")
+                changed.append(str(path))
+                continue
+            scrub(item, path)
+            keep.append(item)
+        obj[:] = keep
+
+for root in scan_roots:
+    if not root.exists():
+        continue
+    for p in root.rglob("*"):
+        if not p.is_file() or denied(p):
+            continue
+        if "node_modules" in p.parts and p.name != "package.json":
+            continue
+        if p.name not in allow_names and p.suffix not in allow_suffix:
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        if not patterns.search(text):
+            continue
+        bak = Path(str(p) + ".bak-simworld")
+        if not bak.exists():
+            shutil.copy2(p, bak)
+        if p.suffix in {".yml", ".yaml"}:
+            out = []
+            for line in text.splitlines(True):
+                if patterns.search(line) and not line.lstrip().startswith("#"):
+                    out.append("# DISABLED-SIM-WORLD " + line)
+                    changed.append(str(p))
+                else:
+                    out.append(line)
+            p.write_text("".join(out), encoding="utf-8")
+            print(f"yaml scrub {p}")
+            continue
+        try:
+            data = json.loads(text)
+        except Exception:
+            continue
+        before = json.dumps(data, sort_keys=True)
+        scrub(data, p)
+        if p.name == "package.json" and isinstance(data, dict):
+            for section in ("dependencies", "devDependencies", "optionalDependencies"):
+                deps = data.get(section) or {}
+                if isinstance(deps, dict):
+                    for k in list(deps):
+                        if patterns.search(k):
+                            del deps[k]
+                            changed.append(str(p))
+                            print(f"  drop dep {k} from {p}")
+        after = json.dumps(data, sort_keys=True)
+        if before != after:
+            p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(f"json scrub {p}")
+
+print("plugin scrub changes:", len(set(changed)))
+PY
+}
+
+quarantine_sim_world() {
+  [[ -d "$SIM_WORLD" ]] || return 0
+  echo "-- quarantine sim-world (move, not delete) --"
+  kill_port "$PORT"
+  pkill -f '@deepseek-ai/dsh' 2>/dev/null || true
+  sleep 1
+  DEST="${SIM_WORLD}.DISABLED-$STAMP"
+  mv "$SIM_WORLD" "$DEST"
+  echo "moved → $DEST"
+  scrub_sim_world_refs
+}
+
+# Without pnpm we cannot install dsh-tools into the pnpm workspace — quarantine before boot.
+if [[ -d "$SIM_WORLD" ]] && ! command -v pnpm >/dev/null; then
+  echo "-- no pnpm: proactive sim-world quarantine (npm cannot fix workspace:^) --"
+  quarantine_sim_world
+fi
+
 kill_port "$PORT"
 pkill -f '@deepseek-ai/dsh' 2>/dev/null || true
 sleep 1
@@ -193,11 +314,13 @@ start_dsh() {
 wait_200() {
   local max="${1:-90}"
   local i c
+  local boot_log="/tmp/dsh-web-$STAMP.out"
+  local crash_re='plugin tree failed|ERR_MODULE_NOT_FOUND|sim-world|Failed to load plugins|SyntaxError|Unexpected token|EADDRINUSE|Cannot find module'
   for i in $(seq 1 "$max"); do
     c=$(http_code)
     echo "t=${i}s http=$c" >&2
     [[ "$c" == "200" ]] && return 0
-    if [[ -f "/tmp/dsh-web-$STAMP.out" ]] && rg -q 'plugin tree failed|ERR_MODULE_NOT_FOUND|sim-world' "/tmp/dsh-web-$STAMP.out" 2>/dev/null; then
+    if [[ -f "$boot_log" ]] && rg -q "$crash_re" "$boot_log" 2>/dev/null; then
       return 2
     fi
     sleep 1
@@ -216,20 +339,21 @@ if [[ "$w" -eq 0 ]]; then
   exit 0
 fi
 
-if [[ "$w" -eq 2 ]] && [[ -d "$SIM_WORLD" ]]; then
-  echo "-- quarantine sim-world (move, not delete) --"
-  kill_port "$PORT"
-  DEST="${SIM_WORLD}.DISABLED-$STAMP"
-  mv "$SIM_WORLD" "$DEST"
-  echo "moved → $DEST"
+if [[ -d "$SIM_WORLD" ]]; then
+  quarantine_sim_world
+  echo "-- boot 2 (after sim-world quarantine) --"
   start_dsh || true
-  if wait_200 90; then
+  wait_200 90
+  w=$?
+  if [[ "$w" -eq 0 ]]; then
     echo "OK after sim-world quarantine"
+    echo "Cmd+Shift+R http://127.0.0.1:$PORT/"
     exit 0
   fi
 fi
 
 echo "FAIL — backup safe at $BACKUP_ROOT"
-tail -60 "/tmp/dsh-web-$STAMP.out" 2>/dev/null || true
+echo "---- boot log (/tmp/dsh-web-$STAMP.out) ----"
+tail -80 "/tmp/dsh-web-$STAMP.out" 2>/dev/null || true
 node -p "try{require('$DSH_HOME/node_modules/@deepseek-ai/dsh/package.json').version}catch(e){'missing'}" 2>/dev/null || true
 exit 1
