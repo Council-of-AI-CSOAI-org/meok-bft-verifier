@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Restart DSH with a larger Node heap — but NEVER interrupt a healthy session
-# when hygiene is already stopped.
+# Restart DSH with a larger Node heap.
 #
-# Default behaviour:
-#   - If :3080 returns 200 AND ~/.dsh/HYGIENE_DISABLED exists → leave it alone
-#   - If :3080 is not 200 → kill + relaunch with NODE_OPTIONS heap
-#   - If DSH_FORCE=1 → always kill + relaunch (explicit)
+# Leave healthy sessions alone. Kill + relaunch when:
+#   - :3080 is not HTTP 200 within 3s (down / wedged / timed out), OR
+#   - DSH_FORCE=1
 #
-# Mac (only when down or you really want a heap relaunch):
+# Mac when the UI says "timed out" / blank / hung (even if curl sometimes works):
+#   export DSH_FORCE=1 DSH_NODE_HEAP_MB=8192
+#   curl -fsSL "https://raw.githubusercontent.com/CSOAI-ORG/meok-bft-verifier/main/scripts/dsh-restart-heap.sh?$(date +%s)" | bash
+#
+# Mac when :3080 is simply down:
 #   export DSH_NODE_HEAP_MB=8192
-#   export DSH_FORCE=1   # optional
 #   curl -fsSL "https://raw.githubusercontent.com/CSOAI-ORG/meok-bft-verifier/main/scripts/dsh-restart-heap.sh?$(date +%s)" | bash
 set -euo pipefail
 
@@ -28,27 +29,29 @@ export NODE_OPTIONS="--max-old-space-size=${HEAP_MB}"
 HYGIENE_OFF=0
 [[ -f "$DSH_HOME/HYGIENE_DISABLED" ]] && HYGIENE_OFF=1
 
-before=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:$PORT/" 2>/dev/null) || before=000
+# Fast probe: connect+TTFB must finish in 3s or we treat as wedged/timeout.
+before=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 3 "http://127.0.0.1:$PORT/" 2>/dev/null) || before=000
 echo "before: http=$before  NODE_OPTIONS=$NODE_OPTIONS  hygiene_off=$HYGIENE_OFF  force=$FORCE"
 
-# Healthy + hygiene stopped = do not touch. This is the flow-safe path.
-if [[ "$before" == "200" && "$HYGIENE_OFF" == "1" && "$FORCE" != "1" ]]; then
-  echo "DSH healthy + HYGIENE_DISABLED — leaving it alone."
+need_relaunch=0
+if [[ "$FORCE" == "1" ]]; then
+  need_relaunch=1
+  echo "reason: DSH_FORCE=1"
+elif [[ "$before" != "200" ]]; then
+  need_relaunch=1
+  echo "reason: :$PORT not healthy (http=$before) — includes curl timeout / wedge"
+fi
+
+if [[ "$need_relaunch" != "1" ]]; then
+  echo "DSH healthy (HTTP 200, <3s) — leaving it alone."
   echo "Cmd+Shift+R → http://127.0.0.1:${PORT}/"
-  echo "Only if you truly need a heap relaunch:"
+  echo "If the *browser* still says timed out / blank, the Node process is wedged:"
   echo "  export DSH_FORCE=1 DSH_NODE_HEAP_MB=${HEAP_MB}"
   echo "  curl -fsSL \"https://raw.githubusercontent.com/CSOAI-ORG/meok-bft-verifier/main/scripts/dsh-restart-heap.sh?\$(date +%s)\" | bash"
   exit 0
 fi
 
-# Healthy without hygiene flag: still leave alone unless FORCE (avoid kill loops)
-if [[ "$before" == "200" && "$FORCE" != "1" ]]; then
-  echo "DSH already HTTP 200 — leaving it alone (set DSH_FORCE=1 to relaunch)."
-  echo "Cmd+Shift+R → http://127.0.0.1:${PORT}/"
-  exit 0
-fi
-
-echo "relaunching (down or DSH_FORCE=1)"
+echo "relaunching"
 
 for p in "$PORT" 4190; do
   pids=$(lsof -tiTCP:"$p" -sTCP:LISTEN 2>/dev/null || true)
@@ -56,6 +59,7 @@ for p in "$PORT" 4190; do
 done
 pkill -f '@deepseek-ai/dsh' 2>/dev/null || true
 pkill -f 'dsh web' 2>/dev/null || true
+# also clear stuck node children holding the port
 sleep 2
 
 still=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)
@@ -81,24 +85,28 @@ fi
 
 PID=$!
 echo "started pid $PID log $LOG"
+if [[ "$HYGIENE_OFF" == "1" ]]; then
+  echo "note: HYGIENE_DISABLED still on — good, keep recover loops off"
+fi
 
 for i in $(seq 1 90); do
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 1 "http://127.0.0.1:$PORT/" 2>/dev/null) || code=000
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 3 "http://127.0.0.1:$PORT/" 2>/dev/null) || code=000
   if (( i % 5 == 0 || code == 200 )); then
     echo "t=${i}s http=$code"
   fi
   if [[ "$code" == "200" ]]; then
     echo "OK — Cmd+Shift+R  http://127.0.0.1:${PORT}/"
+    echo "Do NOT re-run this script unless it times out again."
     exit 0
   fi
   if ! kill -0 "$PID" 2>/dev/null; then
     echo "FAIL: process $PID exited early"
-    tail -60 "$LOG" 2>/dev/null || true
+    tail -80 "$LOG" 2>/dev/null || true
     exit 1
   fi
   sleep 1
 done
 
 echo "FAIL — not 200 after 90s. Log:"
-tail -60 "$LOG" 2>/dev/null || true
+tail -80 "$LOG" 2>/dev/null || true
 exit 1
