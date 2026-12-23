@@ -36,7 +36,7 @@ meok-bft-verifier = "meok_bft_verifier.server:main"
 
 [project.urls]
 Homepage = "https://meok.ai"
-Documentation = "https://meok.ai/docs/bft-verifier"
+Documentation = "https://meok.ai"
 Repository = "https://github.com/csoai-org/meok-bft-verifier"
 
 [tool.setuptools.packages.find]
